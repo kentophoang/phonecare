@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+
+# PyInstaller & Release build outputs
+build/
+dist/
+release/
+*.spec
+assets/phonecare.icns
+
+# Runtime user backups & generated reports
+backups/
+*.log
+*.html
+report*.json
+bao_cao*.txt
+apps_*.json
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

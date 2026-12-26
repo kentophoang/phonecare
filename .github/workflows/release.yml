@@ -1,0 +1,158 @@
+name: Build & Release PhoneCare
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Version tag (e.g. v1.0.0). Leave empty for artifact-only build."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  test-and-build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            target: windows-x64
+            py: "3.13"
+          - os: ubuntu-24.04
+            target: linux-x64
+            py: "system"
+          - os: macos-15
+            target: macos-arm64
+            py: "3.13"
+          - os: macos-15-intel
+            target: macos-x64
+            py: "3.13"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python (Windows / macOS)
+        if: matrix.py != 'system'
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.py }}
+
+      - name: Install system Tkinter & venv (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk python3-venv xvfb
+          python3 -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Verify Tkinter (macOS fallback)
+        if: runner.os == 'macOS'
+        run: |
+          if ! python -c "import tkinter" 2>/dev/null; then
+            brew install "python-tk@${{ matrix.py }}"
+          fi
+          python -c "import tkinter; print('Tk:', tkinter.TkVersion)"
+
+      - name: Install PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "pyinstaller>=6.10"
+
+      - name: Run unit tests
+        run: python -m unittest -v test_phone_health.py test_phone_optimizer.py
+
+      - name: Build release binary
+        shell: bash
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          VERSION=""
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            VERSION="${GITHUB_REF_NAME}"
+          elif [[ -n "${INPUT_TAG}" ]]; then
+            VERSION="${INPUT_TAG}"
+          fi
+          python scripts/build_release.py --version "${VERSION}"
+          rm -f release/SHA256SUMS.txt
+          ls -lh release/
+
+      - name: Smoke-test Linux binary
+        if: runner.os == 'Linux'
+        run: |
+          tar -xzf release/PhoneCare-*.tar.gz -C "$RUNNER_TEMP"
+          xvfb-run -a "$RUNNER_TEMP/PhoneCare" --smoke-test --smoke-test-out "$RUNNER_TEMP/smoke.txt"
+          cat "$RUNNER_TEMP/smoke.txt"
+
+      - name: Smoke-test Windows binary
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem release/PhoneCare-*.exe | Select-Object -First 1
+          $out = Join-Path $env:RUNNER_TEMP "smoke.txt"
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList "--smoke-test","--smoke-test-out",$out -Wait -PassThru
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+          Get-Content $out
+
+      - name: Smoke-test macOS app bundle
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p "$RUNNER_TEMP/mac_test"
+          ditto -x -k release/PhoneCare-*.zip "$RUNNER_TEMP/mac_test"
+          "$RUNNER_TEMP/mac_test/PhoneCare.app/Contents/MacOS/PhoneCare" --smoke-test --smoke-test-out "$RUNNER_TEMP/smoke.txt"
+          cat "$RUNNER_TEMP/smoke.txt"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PhoneCare-${{ matrix.target }}
+          path: release/PhoneCare-*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: test-and-build
+    if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.tag != ''
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-release
+          merge-multiple: true
+
+      - name: Generate combined SHA256SUMS.txt
+        run: |
+          cd dist-release
+          sha256sum PhoneCare-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Determine release tag
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="${INPUT_TAG}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: PhoneCare ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist-release/PhoneCare-*
+            dist-release/SHA256SUMS.txt
