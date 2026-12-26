@@ -67,7 +67,7 @@ jobs:
           python -m pip install "pyinstaller>=6.10"
 
       - name: Run unit tests
-        run: python -m unittest -v test_phone_health.py test_phone_optimizer.py
+        run: python -m unittest discover -v -p "test_*.py"
 
       - name: Build release binary
         shell: bash

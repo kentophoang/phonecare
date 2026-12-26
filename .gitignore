@@ -12,8 +12,9 @@ release/
 *.spec
 assets/phonecare.icns
 
-# Runtime user backups & generated reports
+# Runtime user backups, settings & generated reports
 backups/
+settings.json
 *.log
 *.html
 report*.json
