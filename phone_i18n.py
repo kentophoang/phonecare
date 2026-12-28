@@ -202,6 +202,20 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "toast_raw_copied": "Đã sao chép dữ liệu gốc vào clipboard.",
         "anim_current": "Hiện tại: {val}",
         "pkg_count": "Hiển thị {shown} / {total} ứng dụng",
+        "gauge_not_scanned": "Chưa quét",
+        "all_vendors": "Tất cả hãng",
+        "nfc_counter": "Thẻ/RF: {count}",
+        "toast_theme_dark": "Đã bật giao diện Tối.",
+        "toast_theme_light": "Đã bật giao diện Sáng.",
+        "status_scanning_apps": "Đang quét toàn bộ ứng dụng trên điện thoại...",
+        "status_optimizing": "Đang tối ưu máy...",
+        "status_dexopt": "Đang chạy tối ưu biên dịch ART (bg-dexopt-job)... có thể mất vài phút.",
+        "status_no_adb": "Thiếu adb.exe",
+        "status_adb_error": "Lỗi ADB",
+        "status_scan_done": "Hoàn tất quét lúc {time} — {serial}",
+        "toast_hint_esc": "Nhấn Esc để ẩn thông báo",
+        "sort_hint": "Bấm tiêu đề cột để sắp xếp",
+        "opt_reboot_warn": "Khởi động lại sẽ tạm ngắt kết nối ADB.",
     },
     "en": {
         "app_title": "PhoneCare — Android Health Checker, Debloater & Optimizer",
@@ -383,6 +397,20 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "toast_raw_copied": "Copied raw output to clipboard.",
         "anim_current": "Current: {val}",
         "pkg_count": "Showing {shown} / {total} apps",
+        "gauge_not_scanned": "Not scanned",
+        "all_vendors": "All vendors",
+        "nfc_counter": "Tags/RF: {count}",
+        "toast_theme_dark": "Switched to Dark theme.",
+        "toast_theme_light": "Switched to Light theme.",
+        "status_scanning_apps": "Scanning all installed apps on device...",
+        "status_optimizing": "Optimizing device...",
+        "status_dexopt": "Running ART optimization (bg-dexopt-job)... this may take a few minutes.",
+        "status_no_adb": "Missing adb.exe",
+        "status_adb_error": "ADB error",
+        "status_scan_done": "Scan completed at {time} — {serial}",
+        "toast_hint_esc": "Press Esc to dismiss",
+        "sort_hint": "Click a column header to sort",
+        "opt_reboot_warn": "Rebooting will temporarily disconnect ADB.",
     },
 }
 
@@ -413,6 +441,42 @@ def load_language(settings_path: Optional[Path] = None) -> str:
         return lang if lang in SUPPORTED_LANGS else DEFAULT_LANG
     except Exception:
         return DEFAULT_LANG
+
+
+SUPPORTED_THEMES: tuple[str, ...] = ("light", "dark")
+DEFAULT_THEME = "light"
+
+
+def load_theme(settings_path: Optional[Path] = None) -> str:
+    path = settings_path or resolve_settings_path()
+    try:
+        if not path.is_file():
+            return DEFAULT_THEME
+        data = json.loads(path.read_text(encoding="utf-8"))
+        theme = str(data.get("theme", DEFAULT_THEME)).lower()
+        return theme if theme in SUPPORTED_THEMES else DEFAULT_THEME
+    except Exception:
+        return DEFAULT_THEME
+
+
+def save_theme(theme: str, settings_path: Optional[Path] = None) -> bool:
+    code = theme if theme in SUPPORTED_THEMES else DEFAULT_THEME
+    path = settings_path or resolve_settings_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        existing: dict = {}
+        if path.is_file():
+            try:
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    existing = loaded
+            except Exception:
+                existing = {}
+        existing["theme"] = code
+        path.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
+        return True
+    except OSError:
+        return False
 
 
 def save_language(lang: str, settings_path: Optional[Path] = None) -> bool:

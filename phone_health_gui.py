@@ -37,7 +37,7 @@ from phone_health import (
     set_nfc_enabled,
     stream_nfc_logcat,
 )
-from phone_i18n import load_language, save_language, tr
+from phone_i18n import load_language, load_theme, save_language, save_theme, tr
 from phone_optimizer import (
     ActionRecord,
     AppPackage,
@@ -240,6 +240,7 @@ class ScoreGauge(tk.Canvas):
         self._status = "na"
         self._palette = THEMES["light"]
         self._bg_override: Optional[str] = None
+        self._empty_text = "Chưa quét"
         self.redraw()
 
     def update_state(
@@ -248,38 +249,41 @@ class ScoreGauge(tk.Canvas):
         status: str,
         palette: dict[str, str],
         bg: Optional[str] = None,
+        empty_text: Optional[str] = None,
     ) -> None:
         self._score = score
         self._status = status
         self._palette = palette
         self._bg_override = bg
+        if empty_text is not None:
+            self._empty_text = empty_text
         self.redraw()
 
     def redraw(self) -> None:
         p = self._palette
         st = self._status if self._status in ("good", "warn", "critical", "info") else "na"
-        s_bg = self._bg_override or p[f"{st}_bg"]
+        s_bg = self._bg_override or p["surface"]
         s_fg = p[f"{st}_fg"]
         s_bar = p[f"{st}_bar"]
         self.configure(bg=s_bg)
         self.delete("all")
         s = self.size
         pad = 10
-        # Đổ bóng nhẹ bên ngoài + nền vòng tròn
-        self.create_oval(pad - 1, pad - 1, s - pad + 1, s - pad + 1, outline=p["track"], width=11, fill=p["surface"])
+        # Nền vòng tròn tinh gọn
+        self.create_oval(pad - 1, pad - 1, s - pad + 1, s - pad + 1, outline=p["track"], width=10, fill=p["surface_alt"])
         if self._score is not None:
             pct = max(0, min(100, self._score))
             if pct > 0:
                 extent = -(pct / 100.0) * 359.8
                 self.create_arc(
                     pad - 1, pad - 1, s - pad + 1, s - pad + 1,
-                    start=90, extent=extent, style="arc", outline=s_bar, width=11,
+                    start=90, extent=extent, style="arc", outline=s_bar, width=10,
                 )
             self.create_text(s / 2, s / 2 - 7, text=str(self._score), fill=s_fg, font=("Segoe UI", 26, "bold"))
             self.create_text(s / 2, s / 2 + 20, text="/ 100", fill=p["muted"], font=("Segoe UI", 9))
         else:
             self.create_text(s / 2, s / 2 - 5, text="—", fill=s_fg, font=("Segoe UI", 26, "bold"))
-            self.create_text(s / 2, s / 2 + 20, text="Chưa quét", fill=p["muted"], font=("Segoe UI", 8))
+            self.create_text(s / 2, s / 2 + 20, text=self._empty_text, fill=p["muted"], font=("Segoe UI", 8))
 
 
 class RoundedBar(tk.Frame):
@@ -369,10 +373,17 @@ class BatteryGraphic(tk.Canvas):
         st = self._status if self._status in ("good", "warn", "critical", "info") else "na"
         color = p[f"{st}_bar"]
         if self._pct is not None:
-            fill_w = max(4, (max(0, min(100, self._pct)) / 100.0) * 110)
+            pct_clamped = max(0, min(100, self._pct))
+            fill_w = max(4, (pct_clamped / 100.0) * 110)
             self.create_rectangle(13, 17, 13 + fill_w, 57, fill=color, outline="")
             txt = f"⚡ {self._pct}%" if self._charging else f"{self._pct}%"
-            self.create_text(68, 37, text=txt, fill="#FFFFFF" if self._pct >= 45 else p["text"], font=("Segoe UI", 13, "bold"))
+            # Đảm bảo tương phản cao ngay cả khi thanh pin gần 50%
+            if 35 <= pct_clamped <= 68:
+                self.create_rectangle(36, 25, 100, 49, fill=p["surface"], outline=p["border"], width=1)
+                txt_fg = p["text"]
+            else:
+                txt_fg = "#FFFFFF" if pct_clamped > 68 else p["text"]
+            self.create_text(68, 37, text=txt, fill=txt_fg, font=("Segoe UI", 12, "bold"))
         else:
             self.create_text(68, 37, text="—", fill=p["muted"], font=("Segoe UI", 14, "bold"))
 
@@ -388,11 +399,16 @@ class PhoneCareApp:
         self.root.geometry("1220x790")
         self.root.minsize(1020, 680)
 
-        self.theme_name = "light"
+        self.theme_name = load_theme()
         self.p = THEMES[self.theme_name]
         self.lang = load_language()
         self.active_page = "overview"
         self._tr_callbacks: list[Callable[[], None]] = []
+        self._toast_after_id: Optional[str] = None
+        self._tree_sort_state: dict[int, tuple[str, bool]] = {}
+        self._tree_base_headings: dict[tuple[int, str], str] = {}
+        self._hero_status = "na"
+        self._hero_score: Optional[int] = None
 
         self.adb_path: Optional[str] = find_adb()
         self.devices: list[AdbDevice] = []
@@ -441,6 +457,7 @@ class PhoneCareApp:
         self._build_all_pages()
         self._apply_theme()
         self._apply_language()
+        self._bind_shortcuts()
         self._show_page("overview")
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
@@ -507,8 +524,21 @@ class PhoneCareApp:
             foreground=[("disabled", "#E2E8F0")],
         )
 
-        style.configure("TCheckbutton", background=p["surface"], foreground=p["text"], font=base)
-        style.map("TCheckbutton", background=[("active", p["surface"])])
+        style.configure(
+            "TCheckbutton",
+            background=p["surface"],
+            foreground=p["text"],
+            font=base,
+            indicatorbackground=p["surface_alt"],
+            indicatorforeground=p["accent"],
+            focuscolor=p["surface"],
+        )
+        style.map(
+            "TCheckbutton",
+            background=[("active", p["surface"])],
+            indicatorbackground=[("selected", p["accent"]), ("active", p["track"])],
+            indicatorforeground=[("selected", "#FFFFFF")],
+        )
 
         style.configure("TCombobox", fieldbackground=p["surface_alt"], background=p["btn_bg"], foreground=p["text"], bordercolor=p["border_strong"], padding=4)
         style.map("TCombobox", fieldbackground=[("readonly", p["surface_alt"])], foreground=[("readonly", p["text"])])
@@ -605,6 +635,14 @@ class PhoneCareApp:
             self.btn_monitor.config(text=self._t("btn_nfc_stop"))
         else:
             self.btn_monitor.config(text=self._t("btn_nfc_mon"))
+        self.monitor_counter_lbl.config(text=self._t("nfc_counter", count=self.monitor_tags))
+        self.gauge.update_state(
+            self._hero_score,
+            self._hero_status,
+            self.p,
+            bg=self.p["surface"],
+            empty_text=self._t("gauge_not_scanned"),
+        )
         if self.current_report:
             self.render_report(self.current_report)
         elif not self.devices:
@@ -621,6 +659,7 @@ class PhoneCareApp:
 
     def _toggle_theme(self) -> None:
         self.theme_name = "dark" if self.theme_name == "light" else "light"
+        save_theme(self.theme_name)
         self.p = THEMES[self.theme_name]
         self._configure_ttk_styles()
         self._apply_theme()
@@ -644,6 +683,10 @@ class PhoneCareApp:
         self._refresh_filter_pills()
         self._refresh_debloat_tree()
         self._update_conn_pill()
+        self._show_toast(
+            self._t("toast_theme_dark") if self.theme_name == "dark" else self._t("toast_theme_light"),
+            "info",
+        )
 
     def _apply_theme(self) -> None:
         p = self.p
@@ -680,6 +723,8 @@ class PhoneCareApp:
             lbl.configure(fg=p[fg_role], bg=p[bg_role])
 
         for tree in self.themed_trees:
+            tree.tag_configure("odd", background=p["tree_alt"])
+            tree.tag_configure("even", background=p["surface"])
             tree.tag_configure("good", foreground=p["good_fg"])
             tree.tag_configure("warn", foreground=p["warn_fg"])
             tree.tag_configure("critical", foreground=p["critical_fg"])
@@ -719,6 +764,7 @@ class PhoneCareApp:
         self.brand_title = tk.Label(bt, text="PhoneCare", bg=self.p["sidebar"], fg="#FFFFFF", font=("Segoe UI", 13, "bold"))
         self.brand_title.pack(anchor="w")
         self.brand_sub = tk.Label(bt, text="Health & Optimizer", bg=self.p["sidebar"], fg="#94A3B8", font=("Segoe UI", 8))
+        self._bind_text(self.brand_sub, "brand_sub")
         self.brand_sub.pack(anchor="w")
         self.brand_frame_inner = bt
 
@@ -730,7 +776,7 @@ class PhoneCareApp:
             if group != last_group:
                 gl = tk.Label(
                     self.sidebar,
-                    text=label,
+                    text=group,
                     bg=self.p["sidebar"],
                     fg=self.p["sidebar_muted"],
                     font=("Segoe UI", 7, "bold"),
@@ -808,6 +854,9 @@ class PhoneCareApp:
         )
         self._bind_text(self.btn_adb, "choose_adb")
         self.btn_adb.pack(fill="x", pady=(0, 6))
+        for sb_btn in (self.btn_lang, self.btn_theme, self.btn_adb):
+            sb_btn.bind("<Enter>", lambda _e, b=sb_btn: b.configure(bg=self.p["sidebar_active"], fg="#FFFFFF"))
+            sb_btn.bind("<Leave>", lambda _e, b=sb_btn: b.configure(bg=self.p["sidebar_hover"], fg="#CBD5E1" if b is self.btn_adb else "#E2E8F0"))
 
         adb_short = os.path.basename(self.adb_path) if self.adb_path else "Chưa thấy ADB"
         self.sb_adb_lbl = tk.Label(
@@ -850,7 +899,7 @@ class PhoneCareApp:
         self.conn_pill = tk.Label(right_tb, text="● Chưa kết nối", font=("Segoe UI", 8, "bold"), padx=10, pady=4)
         self.conn_pill.pack(side="left", padx=(0, 8))
 
-        self.device_combo = ttk.Combobox(right_tb, textvariable=self.device_var, state="readonly", width=30)
+        self.device_combo = ttk.Combobox(right_tb, textvariable=self.device_var, state="readonly", width=24)
         self.device_combo.pack(side="left", padx=(0, 8))
         self.device_combo.bind("<<ComboboxSelected>>", lambda _e: self.scan_selected_device())
 
@@ -870,7 +919,7 @@ class PhoneCareApp:
         self.toast_lbl.pack(side="left", fill="x", expand=True)
         self.toast_close = tk.Label(self.toast_bar, text="✕", bg=self.p["info_bg"], fg=self.p["info_fg"], cursor="hand2", padx=6)
         self.toast_close.pack(side="right")
-        self.toast_close.bind("<Button-1>", lambda _e: self.toast_bar.pack_forget())
+        self.toast_close.bind("<Button-1>", lambda _e: self._dismiss_toast())
 
         # Content container (stack of pages)
         self.content = tk.Frame(right, bg=self.p["bg"], padx=16, pady=12)
@@ -936,6 +985,47 @@ class PhoneCareApp:
             elif key == "optimize" and not self.anim_scales and not self.running_procs:
                 self.refresh_optimizer_state()
 
+    def _bind_shortcuts(self) -> None:
+        self.root.bind("<F5>", lambda _e: self.refresh_devices_and_scan())
+        self.root.bind("<Control-f>", self._focus_active_search)
+        self.root.bind("<Control-F>", self._focus_active_search)
+        self.root.bind("<Escape>", lambda _e: self._dismiss_toast())
+
+    def _focus_active_search(self, _event: Optional[tk.Event] = None) -> str:
+        if self.active_page == "debloat":
+            self.pkg_search_entry.focus_set()
+            self.pkg_search_entry.selection_range(0, "end")
+        elif self.active_page == "raw":
+            self.raw_search_entry.focus_set()
+            self.raw_search_entry.selection_range(0, "end")
+        return "break"
+
+    def _bind_wrap(self, label: tk.Label, container: tk.Widget, pad: int = 28) -> None:
+        def _upd(event: tk.Event) -> None:
+            w = max(120, event.width - pad)
+            label.configure(wraplength=w)
+        container.bind("<Configure>", _upd, add="+")
+
+    def _start_indeterminate_progress(self) -> None:
+        self.progress.stop()
+        self.progress.configure(mode="indeterminate", maximum=100, value=0)
+        self.progress.start(12)
+
+    def _stop_progress(self, reset: bool = True) -> None:
+        self.progress.stop()
+        self.progress.configure(mode="determinate", maximum=len(ALL_MODULES))
+        if reset:
+            self.progress.configure(value=0)
+
+    def _dismiss_toast(self) -> None:
+        if self._toast_after_id is not None:
+            try:
+                self.root.after_cancel(self._toast_after_id)
+            except Exception:
+                pass
+            self._toast_after_id = None
+        self.toast_bar.pack_forget()
+
     def _show_toast(self, message: str, kind: str = "info") -> None:
         p = self.p
         st = kind if kind in ("good", "warn", "critical", "info") else "info"
@@ -945,6 +1035,14 @@ class PhoneCareApp:
         self.toast_close.configure(bg=bg, fg=fg)
         self.toast_var.set(message)
         self.toast_bar.pack(fill="x", before=self.content)
+        if self._toast_after_id is not None:
+            try:
+                self.root.after_cancel(self._toast_after_id)
+            except Exception:
+                pass
+            self._toast_after_id = None
+        if st in ("info", "good"):
+            self._toast_after_id = self.root.after(6000, self._dismiss_toast)
 
     def _update_conn_pill(self) -> None:
         dev = self._selected_device()
@@ -960,10 +1058,50 @@ class PhoneCareApp:
         self.conn_pill.configure(text=txt, bg=p[f"{st}_bg"], fg=p[f"{st}_fg"])
 
     def _bind_heading(self, tree: ttk.Treeview, col: str, key: str) -> None:
+        tid = id(tree)
+
         def _upd() -> None:
-            tree.heading(col, text=self._t(key))
+            base = self._t(key)
+            self._tree_base_headings[(tid, col)] = base
+            cur = self._tree_sort_state.get(tid)
+            suffix = ""
+            if cur and cur[0] == col:
+                suffix = " ▼" if cur[1] else " ▲"
+            tree.heading(col, text=base + suffix, command=lambda t=tree, c=col: self._sort_tree(t, c))
+
         self._tr_callbacks.append(_upd)
         _upd()
+
+    def _sort_tree(self, tree: ttk.Treeview, col: str) -> None:
+        tid = id(tree)
+        cur = self._tree_sort_state.get(tid)
+        reverse = (not cur[1]) if (cur and cur[0] == col) else False
+        self._tree_sort_state[tid] = (col, reverse)
+
+        def _sort_key(iid: str) -> tuple[int, float, str]:
+            val = str(tree.set(iid, col)).strip()
+            # Ưu tiên sắp xếp theo số cho cột PID / RAM / CPU / phần trăm
+            cleaned = val.replace("%", "").replace(" MB", "").replace(" GB", "").replace(",", "").strip()
+            try:
+                return (0, float(cleaned), "")
+            except ValueError:
+                return (1, 0.0, val.lower())
+
+        children = list(tree.get_children(""))
+        children.sort(key=_sort_key, reverse=reverse)
+        for idx, iid in enumerate(children):
+            tree.move(iid, "", idx)
+            self._apply_row_stripe(tree, iid, idx)
+
+        for c in tree["columns"]:
+            base = self._tree_base_headings.get((tid, c), tree.heading(c, "text").rstrip(" ▲▼"))
+            suffix = (" ▼" if reverse else " ▲") if c == col else ""
+            tree.heading(c, text=base + suffix, command=lambda t=tree, cc=c: self._sort_tree(t, cc))
+
+    def _apply_row_stripe(self, tree: ttk.Treeview, iid: str, idx: int) -> None:
+        existing = [tg for tg in tree.item(iid, "tags") if tg not in ("odd", "even")]
+        existing.append("odd" if idx % 2 else "even")
+        tree.item(iid, tags=tuple(existing))
 
     def _make_tree(self, parent: tk.Widget, columns: tuple[str, ...], headings: dict[str, tuple[str, int, str]]) -> ttk.Treeview:
         wrap = tk.Frame(parent, bg=self.p["surface"])
@@ -972,9 +1110,11 @@ class PhoneCareApp:
         sy = ttk.Scrollbar(wrap)
         sy.pack(side="right", fill="y")
         tree = ttk.Treeview(wrap, columns=columns, show="headings", yscrollcommand=sy.set)
+        tid = id(tree)
         for col in columns:
             txt, width, anchor = headings[col]
-            tree.heading(col, text=txt, anchor=anchor)
+            self._tree_base_headings[(tid, col)] = txt
+            tree.heading(col, text=txt, anchor=anchor, command=lambda t=tree, c=col: self._sort_tree(t, c))
             tree.column(col, width=width, anchor=anchor)
         tree.pack(side="left", fill="both", expand=True)
         sy.config(command=tree.yview)
@@ -1002,20 +1142,26 @@ class PhoneCareApp:
     # ============== Page 1: Overview Dashboard ==============
 
     def _build_overview_page(self, parent: tk.Frame) -> None:
-        # Hero Card
-        self.hero = tk.Frame(parent, bg=self.p["na_bg"], highlightbackground=self.p["na_bar"], highlightthickness=1, padx=20, pady=14)
+        # Hero Card (nền sạch + viền accent trái tinh tế)
+        self.hero = tk.Frame(parent, bg=self.p["surface"], highlightbackground=self.p["border"], highlightthickness=1)
         self.hero.pack(fill="x", pady=(0, 10))
-        self.gauge = ScoreGauge(self.hero, size=112)
+        self.hero_accent = tk.Frame(self.hero, width=5, bg=self.p["na_bar"])
+        self.hero_accent.pack(side="left", fill="y")
+        self.hero_inner = tk.Frame(self.hero, bg=self.p["surface"], padx=18, pady=14)
+        self.hero_inner.pack(side="left", fill="both", expand=True)
+
+        self.gauge = ScoreGauge(self.hero_inner, size=110)
         self.gauge.pack(side="left", padx=(0, 20))
 
-        self.hero_mid = tk.Frame(self.hero, bg=self.p["na_bg"])
+        self.hero_mid = tk.Frame(self.hero_inner, bg=self.p["surface"])
         self.hero_mid.pack(side="left", fill="both", expand=True)
-        self.hero_title = tk.Label(self.hero_mid, text="Đang chuẩn bị kiểm tra...", bg=self.p["na_bg"], fg=self.p["na_fg"], font=("Segoe UI", 16, "bold"), anchor="w")
+        self.hero_title = tk.Label(self.hero_mid, text="Đang chuẩn bị kiểm tra...", bg=self.p["surface"], fg=self.p["text"], font=("Segoe UI", 16, "bold"), anchor="w")
         self.hero_title.pack(fill="x")
-        self.hero_meta = tk.Label(self.hero_mid, text="Cắm điện thoại Android (bật USB Debugging) để bắt đầu chẩn đoán.", bg=self.p["na_bg"], fg=self.p["na_fg"], font=("Segoe UI", 9), anchor="w")
-        self.hero_meta.pack(fill="x", pady=(2, 6))
-        self.hero_recs = tk.Label(self.hero_mid, text="", bg=self.p["na_bg"], fg=self.p["na_fg"], font=("Segoe UI", 9), anchor="w", justify="left", wraplength=740)
+        self.hero_meta = tk.Label(self.hero_mid, text="Cắm điện thoại Android (bật USB Debugging) để bắt đầu chẩn đoán.", bg=self.p["surface"], fg=self.p["muted"], font=("Segoe UI", 9), anchor="w")
+        self.hero_meta.pack(fill="x", pady=(3, 6))
+        self.hero_recs = tk.Label(self.hero_mid, text="", bg=self.p["surface"], fg=self.p["text_sec"], font=("Segoe UI", 9), anchor="w", justify="left", wraplength=740)
         self.hero_recs.pack(fill="x")
+        self._bind_wrap(self.hero_recs, self.hero_mid, pad=12)
 
         # Quick actions strip
         qa = tk.Frame(parent, bg=self.p["bg"])
@@ -1042,6 +1188,8 @@ class PhoneCareApp:
             d.pack(anchor="w", pady=(2, 0))
             for w in (c, t, d):
                 w.bind("<Button-1>", lambda _e, fn=cmd: fn())
+                w.bind("<Enter>", lambda _e, cd=c: cd.configure(highlightbackground=self.p["accent"]))
+                w.bind("<Leave>", lambda _e, cd=c: cd.configure(highlightbackground=self.p["border"]))
 
         # 3x3 Health Cards Grid
         grid = tk.Frame(parent, bg=self.p["bg"])
@@ -1068,11 +1216,12 @@ class PhoneCareApp:
             badge_lbl.pack(side="right")
 
             sum_lbl = self._reg_label(
-                tk.Label(card, text="Chưa kiểm tra", font=("Segoe UI", 9), anchor="w", justify="left", wraplength=270),
+                tk.Label(card, text="Chưa kiểm tra", font=("Segoe UI", 9), anchor="w", justify="left", wraplength=260),
                 "muted",
                 "surface",
             )
             sum_lbl.pack(fill="x", pady=(8, 6))
+            self._bind_wrap(sum_lbl, card, pad=30)
 
             bar_bg = tk.Frame(card, bg=self.p["track"], height=5)
             bar_bg.pack(side="bottom", fill="x")
@@ -1237,9 +1386,9 @@ class PhoneCareApp:
         main = self._make_card(parent, padx=14, pady=12)
         main.pack(fill="both", expand=True)
 
-        # Row 1: Filter pills + search + vendor
+        # Row 1: Filter pills (full width, never clipped at 1020px)
         f_row = tk.Frame(main, bg=self.p["surface"])
-        f_row.pack(fill="x", pady=(0, 8))
+        f_row.pack(fill="x", pady=(0, 6))
         self._reg_frame(f_row, "surface")
 
         pills = [
@@ -1253,26 +1402,32 @@ class PhoneCareApp:
             ("all", "Tất cả"),
         ]
         for key, label in pills:
-            pl = tk.Label(f_row, text=label, font=("Segoe UI", 8, "bold"), padx=9, pady=4, cursor="hand2")
+            pl = tk.Label(f_row, text=label, font=("Segoe UI", 8, "bold"), padx=10, pady=4, cursor="hand2")
             self._bind_text(pl, f"pill_{key}")
             pl.pack(side="left", padx=(0, 4))
             pl.bind("<Button-1>", lambda _e, fk=key: self._set_pkg_filter(fk))
             self.filter_pills[key] = pl
 
+        # Row 1b: Search & vendor filter (cleanly aligned)
+        s_row = tk.Frame(main, bg=self.p["surface"])
+        s_row.pack(fill="x", pady=(0, 8))
+        self._reg_frame(s_row, "surface")
+
+        self._bind_text(self._reg_label(tk.Label(s_row, text="", font=("Segoe UI", 8, "bold")), "muted", "surface"), "lbl_search").pack(side="left", padx=(0, 6))
+        self.pkg_search_entry = ttk.Entry(s_row, textvariable=self.pkg_search_var, width=28)
+        self.pkg_search_entry.pack(side="left")
+        self.pkg_search_var.trace_add("write", lambda *_: self._refresh_debloat_tree())
+
         self.pkg_vendor_combo = ttk.Combobox(
-            f_row,
+            s_row,
             textvariable=self.pkg_vendor_var,
             state="readonly",
-            width=14,
+            width=16,
             values=("Tất cả hãng", "Samsung", "Xiaomi", "OPPO/Realme", "Vivo", "Google", "Facebook/Meta", "Microsoft", "Bên thứ 3"),
         )
-        self.pkg_vendor_combo.pack(side="right", padx=(6, 0))
+        self.pkg_vendor_combo.pack(side="left", padx=(10, 0))
         self.pkg_vendor_combo.bind("<<ComboboxSelected>>", lambda _e: self._refresh_debloat_tree())
-
-        self.pkg_search_entry = ttk.Entry(f_row, textvariable=self.pkg_search_var, width=20)
-        self.pkg_search_entry.pack(side="right")
-        self._bind_text(self._reg_label(tk.Label(f_row, text="", font=("Segoe UI", 8)), "muted", "surface"), "lbl_search").pack(side="right", padx=(6, 4))
-        self.pkg_search_var.trace_add("write", lambda *_: self._refresh_debloat_tree())
+        self._bind_text(self._reg_label(tk.Label(s_row, text="", font=("Segoe UI", 8)), "muted", "surface"), "sort_hint").pack(side="right")
 
         # Row 2: Batch actions
         a_row = tk.Frame(main, bg=self.p["surface"])
@@ -1338,6 +1493,7 @@ class PhoneCareApp:
         )
         self._bind_text(self.pkg_detail_lbl, "pkg_footer_hint")
         self.pkg_detail_lbl.pack(side="left", fill="x", expand=True)
+        self._bind_wrap(self.pkg_detail_lbl, foot, pad=300)
         self._bind_text(ttk.Button(foot, text="", command=lambda: self._single_focused_pkg_action("open_info")), "btn_open_info").pack(side="right", padx=(4, 0))
         self._bind_text(ttk.Button(foot, text="", command=lambda: self._single_focused_pkg_action("restrict_bg")), "btn_restrict_bg").pack(side="right", padx=(4, 0))
         self._bind_text(ttk.Button(foot, text="", command=lambda: self._single_focused_pkg_action("force_stop")), "btn_force_stop").pack(side="right", padx=(4, 0))
@@ -1424,8 +1580,12 @@ class PhoneCareApp:
         self.btn_dexopt.pack(side="left", padx=(0, 6))
         self.btn_dexopt_cancel = ttk.Button(d_btns, text="", command=self._cancel_dexopt, state="disabled")
         self._bind_text(self.btn_dexopt_cancel, "btn_cancel")
-        self.btn_dexopt_cancel.pack(side="left", padx=(0, 12))
-        self._bind_text(ttk.Button(d_btns, text="", style="Danger.TButton", command=self._confirm_reboot), "btn_reboot").pack(side="left")
+        self.btn_dexopt_cancel.pack(side="left")
+        btn_reboot = ttk.Button(d_btns, text="", style="Danger.TButton", command=self._confirm_reboot)
+        self._bind_text(btn_reboot, "btn_reboot")
+        btn_reboot.pack(side="right")
+        d_btns.pack_configure(fill="x")
+        self._bind_text(self._reg_label(tk.Label(c4, text="", font=("Segoe UI", 7)), "muted", "surface"), "opt_reboot_warn").pack(anchor="e", pady=(4, 0))
 
         # Heavy running apps card
         proc_card = self._make_card(parent, padx=14, pady=12)
@@ -1568,7 +1728,8 @@ class PhoneCareApp:
         top.pack(fill="x", pady=(0, 8))
         self._reg_frame(top, "surface")
         self._bind_text(self._reg_label(tk.Label(top, text="", font=("Segoe UI", 9, "bold")), "text", "surface"), "lbl_filter").pack(side="left", padx=(0, 6))
-        ttk.Entry(top, textvariable=self.search_var, width=32).pack(side="left", padx=(0, 14))
+        self.raw_search_entry = ttk.Entry(top, textvariable=self.search_var, width=32)
+        self.raw_search_entry.pack(side="left", padx=(0, 14))
         self.search_var.trace_add("write", lambda *_: self._refresh_all_items_tree())
 
         self._bind_text(self._reg_label(tk.Label(top, text="", font=("Segoe UI", 9, "bold")), "text", "surface"), "lbl_raw_src").pack(side="left", padx=(0, 6))
@@ -1700,15 +1861,19 @@ class PhoneCareApp:
         self.progress.configure(maximum=max(1, tot), value=cur)
 
     def _set_hero(self, score: Optional[int], status: str, title: str, meta: str, recs: str) -> None:
+        self._hero_score = score
+        self._hero_status = status
         p = self.p
         st = status if status in ("good", "warn", "critical", "info") else "na"
-        bg, fg, bar = p[f"{st}_bg"], p[f"{st}_fg"], p[f"{st}_bar"]
-        self.hero.configure(bg=bg, highlightbackground=bar)
-        self.hero_mid.configure(bg=bg)
-        self.gauge.update_state(score, status, p, bg=bg)
-        self.hero_title.configure(text=title, bg=bg, fg=fg)
-        self.hero_meta.configure(text=meta, bg=bg, fg=fg)
-        self.hero_recs.configure(text=recs, bg=bg, fg=fg)
+        fg, bar = p[f"{st}_fg"], p[f"{st}_bar"]
+        self.hero.configure(bg=p["surface"], highlightbackground=p["border"])
+        self.hero_accent.configure(bg=bar)
+        self.hero_inner.configure(bg=p["surface"])
+        self.hero_mid.configure(bg=p["surface"])
+        self.gauge.update_state(score, status, p, bg=p["surface"], empty_text=self._t("gauge_not_scanned"))
+        self.hero_title.configure(text=title, bg=p["surface"], fg=fg if st != "na" else p["text"])
+        self.hero_meta.configure(text=meta, bg=p["surface"], fg=p["muted"])
+        self.hero_recs.configure(text=recs, bg=p["surface"], fg=p["text_sec"])
 
     def _on_scan_error(self, err: str) -> None:
         self.busy = False
@@ -1767,10 +1932,11 @@ class PhoneCareApp:
         self._clear_tree(tree)
         if not sec:
             return
-        for it in sec.items:
+        for idx, it in enumerate(sec.items):
             st_text = self._t(f"st_{it.status}") if it.status in ("good", "warn", "critical", "info", "na") else STATUS_LABELS.get(it.status, it.status)
             row_map = {"label": it.label, "value": it.value, "status": st_text, "detail": it.detail}
-            tree.insert("", "end", values=tuple(row_map[c] for c in cols), tags=(it.status,))
+            stripe = "odd" if idx % 2 else "even"
+            tree.insert("", "end", values=tuple(row_map[c] for c in cols), tags=(it.status, stripe))
 
     def _update_battery_visual(self) -> None:
         bat = self.current_report.sections.get("battery") if self.current_report else None
@@ -1893,7 +2059,8 @@ class PhoneCareApp:
             return
         self.busy = True
         self.btn_scan_pkg.config(state="disabled")
-        self.status_var.set("Đang quét toàn bộ ứng dụng trên điện thoại...")
+        self._start_indeterminate_progress()
+        self.status_var.set(self._t("status_scanning_apps"))
         adb_path, serial = self.adb_path, dev.serial
 
         def worker() -> None:
@@ -1904,6 +2071,7 @@ class PhoneCareApp:
 
     def _on_packages_loaded(self, pkgs: list[AppPackage], err: Optional[str]) -> None:
         self.busy = False
+        self._stop_progress()
         self.btn_scan_pkg.config(state="normal")
         if err:
             self._show_toast(err, "critical")
@@ -1963,17 +2131,18 @@ class PhoneCareApp:
             filtered.append(app)
 
         self.filtered_packages = filtered
-        for app in filtered:
+        for idx, app in enumerate(filtered):
             if app.risk == "protected":
                 chk = "🔒"
             else:
                 chk = "☑" if app.package in self.selected_pkgs else "☐"
+            stripe = "odd" if idx % 2 else "even"
             self.pkg_tree.insert(
                 "",
                 "end",
                 iid=app.package,
                 values=(chk, app.label, app.package, app.vendor, app.risk_label, app.state_label),
-                tags=(app.risk,),
+                tags=(app.risk, stripe),
             )
 
         self.pkg_count_lbl.config(text=self._t("pkg_count", shown=len(filtered), total=len(self.packages)))
@@ -2269,15 +2438,16 @@ class PhoneCareApp:
 
         self.running_procs = procs
         self._clear_tree(self.proc_tree)
-        for pr in procs:
+        for idx, pr in enumerate(procs):
             prot = is_protected_package(pr.name)
             cpu_txt = f"{pr.cpu_pct:.1f}%" if pr.cpu_pct is not None else "—"
+            stripe = "odd" if idx % 2 else "even"
             self.proc_tree.insert(
                 "",
                 "end",
                 iid=pr.name,
                 values=(pr.pid, pr.name, f"{pr.ram_mb:.1f} MB", cpu_txt, "🔒 Cốt lõi (khóa)" if prot else "Có thể dừng/hạn chế"),
-                tags=("protected" if prot else "user",),
+                tags=("protected" if prot else "user", stripe),
             )
 
     def _run_opt_task(self, kind: str) -> None:
@@ -2286,7 +2456,8 @@ class PhoneCareApp:
             self._show_toast("Chưa có điện thoại sẵn sàng.", "warn")
             return
         self.busy = True
-        self.status_var.set("Đang tối ưu máy...")
+        self._start_indeterminate_progress()
+        self.status_var.set(self._t("status_optimizing"))
         adb_path, serial = self.adb_path, dev.serial
 
         def worker() -> None:
@@ -2297,6 +2468,7 @@ class PhoneCareApp:
 
     def _on_single_opt_done(self, res: OptimizeResult) -> None:
         self.busy = False
+        self._stop_progress()
         self.status_var.set(res.title)
         self._show_toast(res.summary, "good" if res.ok else "warn")
         self.refresh_optimizer_state()
@@ -2362,7 +2534,8 @@ class PhoneCareApp:
         self.dexopt_stop = stop_ev
         self.btn_dexopt.config(state="disabled")
         self.btn_dexopt_cancel.config(state="normal")
-        self.status_var.set("Đang chạy tối ưu biên dịch ART (bg-dexopt-job)... có thể mất vài phút.")
+        self._start_indeterminate_progress()
+        self.status_var.set(self._t("status_dexopt"))
         adb_path, serial = self.adb_path, dev.serial
 
         def worker() -> None:
@@ -2377,6 +2550,7 @@ class PhoneCareApp:
 
     def _on_dexopt_done(self, res: OptimizeResult) -> None:
         self.busy = False
+        self._stop_progress()
         self.btn_dexopt.config(state="normal")
         self.btn_dexopt_cancel.config(state="disabled")
         self.status_var.set(res.title)
@@ -2416,12 +2590,15 @@ class PhoneCareApp:
         if not self.current_report:
             return
         q = self.search_var.get().strip().lower()
+        row_idx = 0
         for sec in self.current_report.sections.values():
             for it in sec.items:
                 if q and q not in f"{sec.title} {it.label} {it.value} {it.detail}".lower():
                     continue
                 st_lbl = self._t(f"st_{it.status}") if it.status in ("good", "warn", "critical", "info", "na") else STATUS_LABELS.get(it.status, it.status)
-                self.all_tree.insert("", "end", values=(sec.title, it.label, it.value, st_lbl, it.detail), tags=(it.status,))
+                stripe = "odd" if row_idx % 2 else "even"
+                self.all_tree.insert("", "end", values=(sec.title, it.label, it.value, st_lbl, it.detail), tags=(it.status, stripe))
+                row_idx += 1
 
     def _show_selected_raw(self) -> None:
         if not self.current_report:
@@ -2504,7 +2681,7 @@ class PhoneCareApp:
                     self._append_monitor(("[THẺ/RF] " if is_tag else "") + str(line), "tag_event" if is_tag else None)
                     if is_tag:
                         self.monitor_tags += 1
-                        self.monitor_counter_lbl.config(text=f"Thẻ/RF: {self.monitor_tags}")
+                        self.monitor_counter_lbl.config(text=self._t("nfc_counter", count=self.monitor_tags))
                 elif kind == "status":
                     self._append_monitor(str(payload), "status")
                 elif kind == "done" and payload is self.monitor_stop:
@@ -2531,7 +2708,7 @@ class PhoneCareApp:
         self.monitor_text.config(state="disabled")
         self.monitor_lines = 0
         self.monitor_tags = 0
-        self.monitor_counter_lbl.config(text="Thẻ/RF: 0")
+        self.monitor_counter_lbl.config(text=self._t("nfc_counter", count=0))
 
     def _export_report(self) -> None:
         if not self.current_report:

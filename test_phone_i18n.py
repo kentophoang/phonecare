@@ -39,6 +39,21 @@ class TestPhoneI18n(unittest.TestCase):
             self.assertTrue(i18n.save_language("jp", sp))
             self.assertEqual(i18n.load_language(sp), "vi")
 
+    def test_save_and_load_theme_persistence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sp = Path(tmp) / "settings.json"
+            self.assertEqual(i18n.load_theme(sp), "light")
+            self.assertTrue(i18n.save_theme("dark", sp))
+            self.assertEqual(i18n.load_theme(sp), "dark")
+            # Lưu theme không được làm mất language đã lưu
+            self.assertTrue(i18n.save_language("en", sp))
+            self.assertTrue(i18n.save_theme("light", sp))
+            self.assertEqual(i18n.load_language(sp), "en")
+            self.assertEqual(i18n.load_theme(sp), "light")
+            # Theme không hợp lệ tự fallback về 'light'
+            self.assertTrue(i18n.save_theme("neon", sp))
+            self.assertEqual(i18n.load_theme(sp), "light")
+
 
 if __name__ == "__main__":
     unittest.main()
